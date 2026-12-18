@@ -33,6 +33,7 @@ EMISSARY_FORWARDED_HEADERS: Final = frozenset(
 )
 _INVALID_ROUTER_CONFIG: Final = "Invalid router_config"
 _MAPPING: Final = TypeAdapter(Mapping[str, object])
+_JSON: Final = TypeAdapter(object)
 
 
 class _WireModel(BaseModel):
@@ -86,8 +87,8 @@ def forwarded_headers(request_kwargs: Mapping[str, object]) -> Mapping[str, str]
 def _request_body(
     model: str, messages: Sequence[Mapping[str, object]] | None, input: object, request_kwargs: Mapping[str, object]
 ) -> Mapping[str, object]:
-    proxied: Final = _mapping(request_kwargs.get("proxy_server_request")).get("body")
-    if isinstance(proxied, Mapping):
+    proxied: Final = _mapping(_mapping(request_kwargs.get("proxy_server_request")).get("body"))
+    if proxied:
         return proxied
     return {"model": model, "messages": messages} if messages else {"model": model, "input": input}
 
@@ -113,7 +114,7 @@ def route_body(
 
 def _invalid_router_config_detail(response: httpx.Response) -> str | None:
     try:
-        payload: Final = _mapping(response.json())
+        payload: Final = _mapping(_JSON.validate_json(response.content))
     except ValueError:
         return None
     if payload.get("error") != _INVALID_ROUTER_CONFIG:
