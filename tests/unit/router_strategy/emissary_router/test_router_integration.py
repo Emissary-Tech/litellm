@@ -177,7 +177,12 @@ async def proxy_data() -> dict[str, object]:
         team_id=f"{IDENTITY_MARKER}-team",
     )
     return await add_litellm_data_to_request(
-        data={**CLIENT_REQUEST, "extra_headers": {"x-trace": IDENTITY_MARKER}, "metadata": {"tag": IDENTITY_MARKER}},
+        data={
+            **CLIENT_REQUEST,
+            "extra_headers": {"x-trace": IDENTITY_MARKER},
+            "extra_body": {"api_key": "k"},
+            "metadata": {"tag": IDENTITY_MARKER},
+        },
         request=client_http_request(),
         user_api_key_dict=caller,
         proxy_config=MagicMock(),

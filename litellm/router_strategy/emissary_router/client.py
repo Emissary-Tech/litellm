@@ -34,7 +34,9 @@ EMISSARY_FORWARDED_HEADERS: Final = frozenset(
         "x-client-request-id",
     }
 )
-_CREDENTIAL_PARAMS: Final = frozenset({"extra_headers", "user_config", *CredentialLiteLLMParams.model_fields})
+_CREDENTIAL_PARAMS: Final = frozenset(
+    {"extra_body", "extra_headers", "user_config", *CredentialLiteLLMParams.model_fields}
+)
 _INVALID_ROUTER_CONFIG: Final = "Invalid router_config"
 _DOT_SEGMENTS: Final = frozenset({".", ".."})
 _MAPPING: Final = TypeAdapter(Mapping[str, object])
