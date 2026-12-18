@@ -30,8 +30,10 @@ class ConsecutiveFailureBreaker:
         with self._lock:
             if self._state == self.CLOSED:
                 return True
-            if self._state == self.OPEN and self._clock() - self._opened_at >= self._cooldown_seconds:
+            now: Final = self._clock()
+            if now - self._opened_at >= self._cooldown_seconds:
                 self._state = self.HALF_OPEN
+                self._opened_at = now
                 return True
             return False
 

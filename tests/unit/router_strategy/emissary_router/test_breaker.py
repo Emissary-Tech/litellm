@@ -73,3 +73,15 @@ def test_probe_failure_reopens() -> None:
     assert breaker.allow() is False
     now[0] = 60.0
     assert breaker.allow() is True
+
+
+def test_unrecorded_probe_is_reissued_after_cooldown() -> None:
+    breaker, now = _make_breaker()
+    _open(breaker)
+    now[0] = 30.0
+    assert breaker.allow() is True
+    now[0] = 59.9
+    assert breaker.allow() is False
+    now[0] = 60.0
+    assert breaker.allow() is True
+    assert breaker.allow() is False
