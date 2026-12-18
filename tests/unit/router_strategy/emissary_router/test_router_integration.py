@@ -1,6 +1,7 @@
 import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from itertools import chain
 from typing import Final
 
 import httpx
@@ -31,8 +32,11 @@ USAGE_POLL_SECONDS: Final = 0.05
 USAGE_SETTLE_SECONDS: Final = 0.2
 
 
-def ranked(*labels: str) -> Mapping[str, object]:
-    return {"decision_id": "d1", "candidates": [{"model": label, "model_id": f"claude-{label}"} for label in labels]}
+def ranked(*labels: str, decision_id: str = "d1") -> Mapping[str, object]:
+    return {
+        "decision_id": decision_id,
+        "candidates": [{"model": label, "model_id": f"claude-{label}"} for label in labels],
+    }
 
 
 def deployment(group: str, reply: object, **params: object) -> dict[str, object]:
@@ -50,14 +54,20 @@ def targets(*haiku: dict[str, object]) -> list[dict[str, object]]:
     ]
 
 
-def marker(mappings: Sequence[Mapping[str, str]] = MAPPINGS, api_key: str = "k") -> dict[str, object]:
+def marker(
+    mappings: Sequence[Mapping[str, str]] = MAPPINGS,
+    api_key: str = "k",
+    api_base: str = "https://e.test",
+    tags: Sequence[str] = (),
+) -> dict[str, object]:
     return {
         "model_name": ROUTER,
         "litellm_params": {
             "model": "auto_router/emissary",
             "api_key": api_key,
-            "api_base": "https://e.test",
+            "api_base": api_base,
             "emissary_router_config": {"router_model": "router-1", "models": list(mappings), "default": "opus"},
+            **({"tags": list(tags)} if tags else {}),
         },
     }
 
@@ -97,16 +107,28 @@ def captured() -> SuccessCapture:
     return capture
 
 
-async def eventually_called(route: respx.Route) -> bool:
+async def eventually(condition: Callable[[], bool]) -> bool:
     for _ in range(USAGE_POLL_STEPS):
-        if route.called:
+        if condition():
             return True
         await asyncio.sleep(USAGE_POLL_SECONDS)
-    return route.called
+    return condition()
 
 
-def usage_reporters() -> list[str]:
-    return [callback.router_model_name for callback in litellm.callbacks if isinstance(callback, EmissaryUsageReporter)]
+def usage_reporter_keys() -> list[str]:
+    return [callback.strategy_key for callback in litellm.callbacks if isinstance(callback, EmissaryUsageReporter)]
+
+
+def strategy_keys(*routers: litellm.Router) -> list[str]:
+    registered: Final = chain.from_iterable(router.registry().plugins("emissary").get(ROUTER, []) for router in routers)
+    return [tagged.strategy.strategy_key for tagged in registered]
+
+
+def emissary_at(mock: respx.MockRouter, host: str) -> tuple[respx.Route, respx.Route]:
+    return (
+        mock.post(f"https://{host}.test/v1/route").respond(200, json=ranked("sonnet", decision_id=f"d-{host}")),
+        mock.post(url__regex=rf"^https://{host}\.test/v1/route/[^/]+/usage$").respond(202),
+    )
 
 
 def logged_params(kwargs: Mapping[str, object]) -> Mapping[str, object]:
@@ -223,7 +245,7 @@ async def test_streaming_success_reports_once_with_final_usage(emissary_http: re
     chunks: Final = [chunk async for chunk in stream]  # pyright: ignore[reportGeneralTypeIssues]  # a streaming response
 
     assert chunks
-    assert await eventually_called(usage)
+    assert await eventually(lambda: usage.called)
     await asyncio.sleep(USAGE_SETTLE_SECONDS)
     report: Final = json.loads(usage.calls.last.request.content)
     assert usage.call_count == 1
@@ -238,7 +260,7 @@ async def test_router_fallback_reports_the_group_that_served(emissary_http: resp
     usage: Final = emissary_http.post(EMISSARY_USAGE).respond(202)
 
     assert await served(llm_router(retry_policy=False)) == "opus"
-    assert await eventually_called(usage)
+    assert await eventually(lambda: usage.called)
     await asyncio.sleep(USAGE_SETTLE_SECONDS)
     assert usage.call_count == 1
     assert json.loads(usage.calls.last.request.content)["model"] == "opus"
@@ -246,20 +268,69 @@ async def test_router_fallback_reports_the_group_that_served(emissary_http: resp
 
 def test_reporters_follow_router_lifecycle() -> None:
     router: Final = llm_router(retry_policy=False)
-    assert usage_reporters() == [ROUTER]
+    assert len(strategy_keys(router)) == 1
+    assert usage_reporter_keys() == strategy_keys(router)
 
     router.set_model_list([])
-    assert usage_reporters() == []
+    assert usage_reporter_keys() == []
 
     retired: Final = llm_router(retry_policy=False)
-    assert usage_reporters() == [ROUTER]
+    assert len(usage_reporter_keys()) == 1
     retired.retire()
-    assert usage_reporters() == []
+    assert usage_reporter_keys() == []
 
 
 def test_deleting_the_marker_drops_its_reporter() -> None:
     router: Final = litellm.Router(model_list=[*targets(), {**marker(), "model_info": {"id": "emissary-marker"}}])
-    assert usage_reporters() == [ROUTER]
+    assert len(usage_reporter_keys()) == 1
 
     assert router.apply(ChangeSet(delete=["emissary-marker"])).deleted != [None]
-    assert usage_reporters() == []
+    assert usage_reporter_keys() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.respx(assert_all_called=False)
+async def test_same_named_strategies_report_through_their_own_connection(emissary_http: respx.MockRouter) -> None:
+    route_a, usage_a = emissary_at(emissary_http, "a")
+    route_b, usage_b = emissary_at(emissary_http, "b")
+    router: Final = litellm.Router(
+        model_list=[
+            *targets(),
+            marker(api_base="https://a.test", tags=("a",)),
+            marker(api_base="https://b.test", tags=("b",)),
+        ]
+    )
+    assert len(strategy_keys(router)) == 2
+    assert sorted(usage_reporter_keys()) == sorted(strategy_keys(router))
+
+    response: Final = await router.acompletion(model=ROUTER, messages=MESSAGES, metadata={"tags": ["b"]})
+
+    assert response.choices[0].message.content == "sonnet"  # pyright: ignore[reportAttributeAccessIssue]  # non-streaming response
+    assert await eventually(lambda: usage_b.called)
+    await asyncio.sleep(USAGE_SETTLE_SECONDS)
+    assert (route_a.call_count, route_b.call_count) == (0, 1)
+    assert (usage_a.call_count, usage_b.call_count) == (0, 1)
+    assert usage_b.calls.last.request.url.path == "/v1/route/d-b/usage"
+
+
+@pytest.mark.asyncio
+@pytest.mark.respx(assert_all_called=False)
+async def test_each_router_keeps_reporting_after_a_same_named_router_retires(emissary_http: respx.MockRouter) -> None:
+    _, usage_a = emissary_at(emissary_http, "a")
+    _, usage_b = emissary_at(emissary_http, "b")
+    first: Final = litellm.Router(model_list=[*targets(), marker(api_base="https://a.test")])
+    second: Final = litellm.Router(model_list=[*targets(), marker(api_base="https://b.test")])
+    assert sorted(usage_reporter_keys()) == sorted(strategy_keys(first, second))
+
+    assert await served(first) == "sonnet"
+    assert await served(second) == "sonnet"
+    assert await eventually(lambda: usage_a.call_count == 1 and usage_b.call_count == 1)
+
+    first.retire()
+    assert usage_reporter_keys() == strategy_keys(second)
+    assert await served(second) == "sonnet"
+
+    assert await eventually(lambda: usage_b.call_count == 2)
+    await asyncio.sleep(USAGE_SETTLE_SECONDS)
+    assert usage_a.call_count == 1
+    assert {call.request.url.path for call in usage_b.calls} == {"/v1/route/d-b/usage"}

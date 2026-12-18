@@ -15,6 +15,7 @@ from litellm.types.proxy.auth.user_api_key_auth import UserAPIKeyAuth
 from litellm.types.utils import EmissaryFallbackReason
 
 ROUTER: Final = "emissary-a"
+STRATEGY: Final = "strategy-a"
 CONFIG: Final = EmissaryRouterConfig(
     router_model="router-1",
     models=(
@@ -68,6 +69,7 @@ class FakeRouter:
     client: FakeClient
     model_name: str = ROUTER
     config: EmissaryRouterConfig = CONFIG
+    strategy_key: str = STRATEGY
 
 
 class Sleeps:
@@ -122,10 +124,15 @@ def harness(client: FakeClient | None = None) -> Harness:
 
 
 def route_state(
-    *picks: EmissaryPick, calls: int = 1, decision_id: str | None = "d1", router: str = ROUTER
+    *picks: EmissaryPick,
+    calls: int = 1,
+    decision_id: str | None = "d1",
+    router: str = ROUTER,
+    strategy_key: str = STRATEGY,
 ) -> EmissaryRouteState:
     return EmissaryRouteState(
         router_model_name=router,
+        strategy_key=strategy_key,
         trace_id="t1",
         decision_id=decision_id,
         reason=None,
@@ -199,8 +206,13 @@ async def test_failure_hook_reports_status_and_empty_usage(error: Exception, sta
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "state",
-    [None, route_state(OPUS, decision_id=None), route_state(OPUS, router="emissary-b")],
-    ids=["no-state", "fallback-decision", "other-router"],
+    [
+        None,
+        route_state(OPUS, decision_id=None),
+        route_state(OPUS, strategy_key="strategy-b"),
+        route_state(OPUS, router="emissary-b", strategy_key="strategy-b"),
+    ],
+    ids=["no-state", "fallback-decision", "same-name-other-strategy", "other-router"],
 )
 async def test_no_report_for_fallback_state_or_other_router(state: EmissaryRouteState | None) -> None:
     reporting: Final = harness()

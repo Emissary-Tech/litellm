@@ -37,6 +37,9 @@ class DecidingRouter(Protocol):
     @property
     def client(self) -> EmissaryRouting: ...
 
+    @property
+    def strategy_key(self) -> str: ...
+
 
 @dataclass(frozen=True, slots=True)
 class _Decision:
@@ -76,7 +79,7 @@ class EmissaryUsageReporter(CustomLogger):
         spawn: Callable[[Coroutine[object, object, None]], object] = _spawn_logging_task,
     ) -> None:
         super().__init__()
-        self.router_model_name: Final = router.model_name
+        self.strategy_key: Final = router.strategy_key
         self._router: Final = router
         self._group_of_deployment: Final = group_of_deployment
         self._sleep: Final = sleep
@@ -123,7 +126,7 @@ class EmissaryUsageReporter(CustomLogger):
 
     def _decision(self, container: Mapping[str, object]) -> _Decision | None:
         state: Final = read_route_state(container)
-        if state is None or state.router_model_name != self.router_model_name or state.decision_id is None:
+        if state is None or state.strategy_key != self.strategy_key or state.decision_id is None:
             return None
         return _Decision(state.decision_id, state.picks[max(min(state.calls, len(state.picks)), 1) - 1])
 
@@ -142,7 +145,7 @@ class EmissaryUsageReporter(CustomLogger):
             self._log_report_failure()
 
     def _log_report_failure(self) -> None:
-        verbose_router_logger.debug("emissary router %s: usage report failed", self.router_model_name, exc_info=True)
+        verbose_router_logger.debug("emissary router %s: usage report failed", self._router.model_name, exc_info=True)
 
     async def _send(self, decision_id: str, payload: Mapping[str, object], retry_delays: tuple[float, ...]) -> None:
         failure: Final = await self._router.client.report_usage(decision_id, payload, REPORT_TIMEOUT_SECONDS)
@@ -151,7 +154,7 @@ class EmissaryUsageReporter(CustomLogger):
         if failure.reason not in COUNTED_FAILURES or not retry_delays:
             verbose_router_logger.debug(
                 "emissary router %s: usage report for decision %s failed with %s (status %s)",
-                self.router_model_name,
+                self._router.model_name,
                 decision_id,
                 failure.reason,
                 failure.status,
