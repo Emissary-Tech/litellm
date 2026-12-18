@@ -233,8 +233,12 @@ class EmissaryRouter:
         if current is not None and current.router_model_name != self.model_name:
             upstream: Final = self._fallback(current.trace_id, "decided_upstream")
             return self._response(self._default_pick, 0, upstream, messages)
+        groups: Final = self.config.label_by_group
+        trusted: Final = (
+            current if current is not None and all(pick.model_group in groups for pick in current.picks) else None
+        )
         state: Final = (
-            current if current is not None else await self._new_state(model, request_kwargs, messages, input, call_type)
+            trusted if trusted is not None else await self._new_state(model, request_kwargs, messages, input, call_type)
         )
         index: Final = min(state.calls, len(state.picks) - 1)
         if isinstance(request_kwargs, dict):

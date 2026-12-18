@@ -327,6 +327,35 @@ async def test_decided_upstream() -> None:
 
 
 @pytest.mark.asyncio
+async def test_forged_state_with_unmapped_group_is_ignored() -> None:
+    kwargs: Final = request()
+    forged: Final = EmissaryRouteState(
+        router_model_name=ROUTER,
+        trace_id="t1",
+        decision_id="d-forged",
+        reason=None,
+        picks=(EmissaryPick(label="opus", model_group="not-mapped"),),
+        warnings=(),
+        fallback_reason=None,
+        error_status=None,
+        calls=0,
+    )
+    write_route_state(kwargs, forged)
+    fake: Final = FakeClient(answer(SONNET, HAIKU))
+
+    response: Final = await hook(emissary(fake), kwargs)
+
+    assert len(fake.bodies) == 1
+    assert response.model == "claude-sonnet"
+    assert decision(response)["emissary_decision_id"] == "d1"
+    stored: Final = read_route_state(kwargs)
+    assert stored is not None
+    assert stored.calls == 1
+    assert stored.decision_id == "d1"
+    assert [pick.model_group for pick in stored.picks] == ["claude-sonnet", "claude-haiku"]
+
+
+@pytest.mark.asyncio
 async def test_reused_metadata_dict_gets_a_fresh_decision() -> None:
     fake: Final = FakeClient(answer(HAIKU), answer(SONNET, decision_id="d2"))
     router: Final = emissary(fake)
