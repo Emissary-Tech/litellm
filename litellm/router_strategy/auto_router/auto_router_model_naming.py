@@ -227,7 +227,9 @@ def strategy_router_dependencies(
         emissary_models: Final = _mapping(emissary_config).get("models")
         if isinstance(emissary_models, str) or not isinstance(emissary_models, Sequence):
             return ()
-        return tuple(dep for mapping in emissary_models for dep in _named(_mapping(mapping).get("model_group"), "tier"))
+        return tuple(
+            chain.from_iterable(_named(_mapping(mapping).get("model_group"), "tier") for mapping in emissary_models)
+        )
     if kind == "semantic":
         if include_inline_targets and litellm_params.get("auto_router_config_path"):
             return StrategyRouterDependencyFailure("file_backed_config")
