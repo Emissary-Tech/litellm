@@ -4,6 +4,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
+from pydantic import BaseModel, ConfigDict
+
 from litellm._logging import verbose_router_logger
 from litellm.router_strategy.emissary_router.config import EmissaryRouterConfig
 
@@ -29,20 +31,34 @@ def _number(info: Mapping[str, object], key: str) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+class _Params(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    model: str | None = None
+
+
+class _Info(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    id: str | None = None
+
+
+class _Stored(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    litellm_params: _Params = _Params()
+    model_info: _Info = _Info()
+
+
 def group_facts(registry: RouterRegistry, group: str) -> GroupFacts | None:
     deployments: Final = registry.deployments(group, source="named")
     first: Final = next(iter(deployments), None) if deployments else None
     if first is None:
         return None
-    params: Final = first.get("litellm_params")
-    model_info: Final = first.get("model_info")
-    model: Final = params.get("model") if isinstance(params, Mapping) else None
-    deployment_id: Final = model_info.get("id") if isinstance(model_info, Mapping) else None
-    info: Final = (
-        registry.deployment_model_info(str(deployment_id or ""), model, cached=True)
-        if isinstance(model, str) and model
-        else None
-    )
+    stored: Final = _Stored.model_validate(first)
+    model: Final = stored.litellm_params.model
+    deployment_id: Final = stored.model_info.id
+    info: Final = registry.deployment_model_info(str(deployment_id or ""), model, cached=True) if model else None
     if info is None:
         return GroupFacts(None, None, None, None, None, None)
     max_input: Final = _number(info, "max_input_tokens")
