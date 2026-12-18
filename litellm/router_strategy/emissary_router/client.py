@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -117,7 +118,7 @@ def _invalid_router_config_detail(response: httpx.Response) -> str | None:
         return None
     if payload.get("error") != _INVALID_ROUTER_CONFIG:
         return None
-    return str(payload.get("details"))
+    return json.dumps(payload.get("details"))
 
 
 def _status_failure(response: httpx.Response) -> EmissaryCallFailure:
