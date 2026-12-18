@@ -46,7 +46,9 @@ class EmissaryRouterModelsRequest(LiteLLMBaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    api_key: str | None = Field(default=None, description="Emissary API key. Falls back to EMISSARY_API_KEY")
+    api_key: str | None = Field(
+        default=None, description="Emissary API key. Falls back to EMISSARY_API_KEY only when api_base is not set"
+    )
     api_base: str | None = Field(default=None, description="Emissary API base. Falls back to EMISSARY_API_BASE")
     model_id: str | None = Field(
         default=None,

@@ -2404,8 +2404,8 @@ async def emissary_router_models(
     """List Emissary's router models, with a suggested LiteLLM model group for each Emissary model label.
 
     Requires a proxy admin. Pass `model_id` to use a saved Emissary auto router's stored key and base, or
-    `api_key` and `api_base` to try new ones. Whatever is missing falls back to EMISSARY_API_KEY and
-    EMISSARY_API_BASE. The key is never returned. A label gets a suggestion only when exactly one model
+    `api_key` and `api_base` to try new ones. A missing base falls back to EMISSARY_API_BASE, and a missing key
+    to EMISSARY_API_KEY only when no base is given. The key is never returned. A label gets a suggestion only when exactly one model
     group, auto routers aside, serves one of the provider models Emissary lists for it.
     """
     from litellm.proxy.proxy_server import llm_router

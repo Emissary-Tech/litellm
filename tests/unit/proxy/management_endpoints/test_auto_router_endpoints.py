@@ -4608,6 +4608,28 @@ class TestEmissaryRouterModels:
 
         assert (response.status_code, response.json()) == (400, {"detail": "An Emissary API key is required"})
 
+    def test_submitted_base_never_receives_the_environment_key(
+        self, app: FastAPI, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("EMISSARY_API_KEY", "k")
+        _serve_emissary(app, _unreachable)
+
+        response: Final = client.post(EMISSARY_PATH, json={"api_base": EMISSARY_BASE})
+
+        assert (response.status_code, response.json()) == (400, {"detail": "An Emissary API key is required"})
+
+    def test_environment_key_goes_to_the_environment_base(
+        self, app: FastAPI, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("EMISSARY_API_KEY", "k")
+        monkeypatch.setenv("EMISSARY_API_BASE", EMISSARY_BASE)
+        _serve_emissary(app, _replying(_emissary_payload(OPUS_LABEL)))
+
+        response: Final = client.post(EMISSARY_PATH, json={})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["suggested_mapping"] == {EMISSARY_ROUTER_MODEL: {"claude-opus-5.5": "claude-opus"}}
+
     def test_redirect_is_not_followed(self, app: FastAPI, client: TestClient) -> None:
         def upstream(request: httpx.Request) -> httpx.Response:
             if str(request.url) != EMISSARY_ROUTER_MODELS_URL:
