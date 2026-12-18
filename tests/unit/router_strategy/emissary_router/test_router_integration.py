@@ -9,11 +9,14 @@ import respx
 
 import litellm
 from litellm.integrations.custom_logger import CustomLogger
+from litellm.router_api import ChangeSet
 from litellm.router_strategy.emissary_router.state import read_route_state
+from litellm.router_strategy.emissary_router.usage_reporter import EmissaryUsageReporter
 from litellm.types.router import RetryPolicy
 
 ROUTER: Final = "emissary-coding"
 EMISSARY_ROUTE: Final = "https://e.test/v1/route"
+EMISSARY_USAGE: Final = "https://e.test/v1/route/d1/usage"
 LEAK_MARKER: Final = "leak-check-marker"
 MESSAGES: Final = [{"role": "user", "content": "Fix the failing test"}]
 MAPPINGS: Final = (
@@ -23,6 +26,9 @@ MAPPINGS: Final = (
 )
 EVENT_TIMEOUT_SECONDS: Final = 5
 INTERNAL_SERVER_ERROR: Final = "litellm.InternalServerError"
+USAGE_POLL_STEPS: Final = 40
+USAGE_POLL_SECONDS: Final = 0.05
+USAGE_SETTLE_SECONDS: Final = 0.2
 
 
 def ranked(*labels: str) -> Mapping[str, object]:
@@ -89,6 +95,18 @@ def captured() -> SuccessCapture:
     capture: Final = SuccessCapture()
     litellm.logging_callback_manager.add_litellm_callback(capture)
     return capture
+
+
+async def eventually_called(route: respx.Route) -> bool:
+    for _ in range(USAGE_POLL_STEPS):
+        if route.called:
+            return True
+        await asyncio.sleep(USAGE_POLL_SECONDS)
+    return route.called
+
+
+def usage_reporters() -> list[str]:
+    return [callback.router_model_name for callback in litellm.callbacks if isinstance(callback, EmissaryUsageReporter)]
 
 
 def logged_params(kwargs: Mapping[str, object]) -> Mapping[str, object]:
@@ -194,3 +212,54 @@ async def test_key_never_reaches_logs_or_metadata(emissary_http: respx.MockRoute
     assert sent.headers["authorization"] == f"Bearer {LEAK_MARKER}"
     assert LEAK_MARKER not in sent.content.decode()
     assert all(LEAK_MARKER not in value for name, value in sent.headers.items() if name != "authorization")
+
+
+@pytest.mark.asyncio
+async def test_streaming_success_reports_once_with_final_usage(emissary_http: respx.MockRouter) -> None:
+    _ = emissary_http.post(EMISSARY_ROUTE).respond(200, json=ranked("sonnet", "opus"))
+    usage: Final = emissary_http.post(EMISSARY_USAGE).respond(202)
+
+    stream: Final = await llm_router(retry_policy=False).acompletion(model=ROUTER, messages=MESSAGES, stream=True)
+    chunks: Final = [chunk async for chunk in stream]  # pyright: ignore[reportGeneralTypeIssues]  # a streaming response
+
+    assert chunks
+    assert await eventually_called(usage)
+    await asyncio.sleep(USAGE_SETTLE_SECONDS)
+    report: Final = json.loads(usage.calls.last.request.content)
+    assert usage.call_count == 1
+    assert report["model"] == "sonnet"
+    assert report["status"] == 200
+    assert report["usage"]["completion_tokens"] > 0
+
+
+@pytest.mark.asyncio
+async def test_router_fallback_reports_the_group_that_served(emissary_http: respx.MockRouter) -> None:
+    _ = emissary_http.post(EMISSARY_ROUTE).respond(200, json=ranked("haiku", "sonnet"))
+    usage: Final = emissary_http.post(EMISSARY_USAGE).respond(202)
+
+    assert await served(llm_router(retry_policy=False)) == "opus"
+    assert await eventually_called(usage)
+    await asyncio.sleep(USAGE_SETTLE_SECONDS)
+    assert usage.call_count == 1
+    assert json.loads(usage.calls.last.request.content)["model"] == "opus"
+
+
+def test_reporters_follow_router_lifecycle() -> None:
+    router: Final = llm_router(retry_policy=False)
+    assert usage_reporters() == [ROUTER]
+
+    router.set_model_list([])
+    assert usage_reporters() == []
+
+    retired: Final = llm_router(retry_policy=False)
+    assert usage_reporters() == [ROUTER]
+    retired.retire()
+    assert usage_reporters() == []
+
+
+def test_deleting_the_marker_drops_its_reporter() -> None:
+    router: Final = litellm.Router(model_list=[*targets(), {**marker(), "model_info": {"id": "emissary-marker"}}])
+    assert usage_reporters() == [ROUTER]
+
+    assert router.apply(ChangeSet(delete=["emissary-marker"])).deleted != [None]
+    assert usage_reporters() == []
