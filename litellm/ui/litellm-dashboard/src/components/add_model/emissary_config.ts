@@ -192,10 +192,14 @@ const filled = (value: string | null | undefined): string | undefined => value?.
 /**
  * The proxy sends its own EMISSARY_API_KEY only to the env or default base, so a base the
  * admin typed (one that differs from the stored base, when editing) needs a key typed with it.
+ * A stored base cannot be cleared: the PATCH merge keeps it, so a blank field would list router
+ * models against one base and save against another.
  */
 export const emissaryConnectionError = (connection: EmissaryConnection, storedApiBase?: string | null) => {
   const apiBase = filled(connection.apiBase);
-  const customBase = apiBase !== undefined && apiBase !== filled(storedApiBase);
+  const stored = filled(storedApiBase);
+  if (stored && !apiBase) return i18n.t("addModel.emissaryRouterForm.storedApiBaseRequired");
+  const customBase = apiBase !== undefined && apiBase !== stored;
   return customBase && !filled(connection.apiKey) ? i18n.t("addModel.emissaryRouterForm.keyRequiredForBase") : null;
 };
 

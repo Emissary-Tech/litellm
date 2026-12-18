@@ -1805,6 +1805,26 @@ describe("EditAutoRouterModal Emissary", () => {
     await waitFor(() => expect(modelPatchUpdateCall).toHaveBeenCalledOnce());
     expect(modelPatchUpdateCall.mock.calls[0][1].litellm_params.api_key).toBe("k");
   });
+
+  it("refuses to load or save once a stored API base is cleared, since the PATCH would keep it", async () => {
+    const baseRequired = "Enter an API base URL. The stored one can't be cleared here.";
+    const litellm_params = { ...EMISSARY_MODEL.litellm_params, api_base: "https://emissary.internal" };
+    renderModal({ modelData: { ...EMISSARY_MODEL, litellm_params } });
+    await screen.findByRole("combobox", { name: "Model group for claude-opus-5.5" });
+    const apiBase = screen.getByLabelText("API base (advanced)");
+    expect(apiBase).toHaveValue("https://emissary.internal");
+    fireEvent.change(apiBase, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Emissary key"), { target: { value: "k" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Load router models" }));
+    expect(await screen.findByText(baseRequired)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(screen.getAllByText(baseRequired)).toHaveLength(2));
+
+    // The one listing call is the dialog's own load through the stored connection, before the edit.
+    expect(emissaryRouterModelsCall).toHaveBeenCalledExactlyOnceWith("token", { model_id: "emissary-1" });
+    expect(modelPatchUpdateCall).not.toHaveBeenCalled();
+  });
 });
 
 describe("EditAutoRouterModal tier model options", () => {

@@ -19361,6 +19361,7 @@
       "loadFailed": "Unable to load Emissary router models",
       "noRouterModels": "Emissary returned no router models this form can use.",
       "keyRequiredForBase": "Enter an Emissary key to use a custom API base",
+      "storedApiBaseRequired": "Enter an API base URL. The stored one can't be cleared here.",
       "modelsLoadFailed": "Unable to load available models.",
       "nameRequired": "Enter a router name",
       "selfSelection": "The router cannot route to itself",

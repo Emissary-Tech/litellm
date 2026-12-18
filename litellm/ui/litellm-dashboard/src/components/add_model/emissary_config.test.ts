@@ -127,6 +127,16 @@ describe("Emissary save checks", () => {
       emissaryConnectionError({ apiKey: "", apiBase: "https://other.internal" }, "https://emissary.internal"),
     ).toBe(keyRequired);
   });
+
+  it("refuses a blank API base when editing a router with a stored one, since the PATCH cannot clear it", () => {
+    const baseRequired = "Enter an API base URL. The stored one can't be cleared here.";
+    expect(emissaryConnectionError({ apiKey: "k", apiBase: " " }, "https://emissary.internal")).toBe(baseRequired);
+    expect(emissaryConnectionError({ apiKey: "", apiBase: "" }, "https://emissary.internal")).toBe(baseRequired);
+    expect(
+      emissaryConnectionError({ apiKey: "k", apiBase: "https://api.withemissary.com" }, "https://emissary.internal"),
+    ).toBeNull();
+    expect(emissaryConnectionError({ apiKey: "k", apiBase: "" }, null)).toBeNull();
+  });
 });
 
 describe("Emissary router payload", () => {
