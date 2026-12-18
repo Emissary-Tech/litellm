@@ -79,14 +79,13 @@ def resolve_emissary_connection(
     api_base: str | None,
     env: Callable[[str], str | None] | None = None,
 ) -> EmissaryConnection | EmissaryConnectionError:
-    if env is None:
-        from litellm.secret_managers.main import get_secret_str
+    from litellm.secret_managers.main import get_secret_str
 
-        env = get_secret_str
-    key: Final = _resolve(api_key, "EMISSARY_API_KEY", env)
+    read_secret: Final = env if env is not None else get_secret_str
+    key: Final = _resolve(api_key, "EMISSARY_API_KEY", read_secret)
     if key is None:
         return EmissaryConnectionError("missing_api_key")
-    base: Final = _resolve(api_base, "EMISSARY_API_BASE", env) or EMISSARY_DEFAULT_API_BASE
+    base: Final = _resolve(api_base, "EMISSARY_API_BASE", read_secret) or EMISSARY_DEFAULT_API_BASE
     return EmissaryConnection(key, base.rstrip("/"))
 
 
