@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from itertools import chain, groupby
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Final, Protocol
+from typing import TYPE_CHECKING, Annotated, Final, Protocol, TypeVar
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -2261,14 +2261,14 @@ class _EmissaryLabel(LiteLLMBaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str
-    providers: Mapping[str, str] = Field(default_factory=lambda: MappingProxyType({}))
+    providers: Mapping[str, object] = Field(default_factory=lambda: MappingProxyType({}))
 
 
 class _EmissaryRouterModel(LiteLLMBaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: str
-    models: tuple[_EmissaryLabel, ...] = ()
+    models: object = None
 
 
 class _EmissaryRouterModelsPayload(LiteLLMBaseModel):
@@ -2278,7 +2278,24 @@ class _EmissaryRouterModelsPayload(LiteLLMBaseModel):
     router_models: tuple[Mapping[str, object], ...]
 
 
-_EMISSARY_ROUTER_MODELS: Final = TypeAdapter(tuple[_EmissaryRouterModel, ...])
+_ParsedT = TypeVar("_ParsedT")
+_EMISSARY_ROUTER_MODEL: Final = TypeAdapter(_EmissaryRouterModel)
+_EMISSARY_LABEL: Final = TypeAdapter(_EmissaryLabel)
+_EMISSARY_LABEL_LIST: Final = TypeAdapter(tuple[object, ...])
+
+
+def _parsed_or_none(adapter: TypeAdapter[_ParsedT], value: object) -> _ParsedT | None:
+    try:
+        return adapter.validate_python(value)
+    except ValidationError:
+        return None
+
+
+def _emissary_labels(models: object) -> tuple[_EmissaryLabel, ...]:
+    labels: Final = (
+        _parsed_or_none(_EMISSARY_LABEL, entry) for entry in _parsed_or_none(_EMISSARY_LABEL_LIST, models) or ()
+    )
+    return tuple(label for label in labels if label is not None)
 
 
 def _provider_model(model: str) -> tuple[str, str] | None:
@@ -2290,7 +2307,9 @@ def _provider_model(model: str) -> tuple[str, str] | None:
 
 
 def _label_groups(label: _EmissaryLabel, served: Mapping[str, frozenset[tuple[str, str]]]) -> tuple[str, ...]:
-    offered: Final = frozenset((model, provider) for provider, model in label.providers.items())
+    offered: Final = frozenset(
+        (model, provider) for provider, model in label.providers.items() if isinstance(model, str)
+    )
     return tuple(group for group, provider_models in served.items() if provider_models & offered)
 
 
@@ -2305,14 +2324,17 @@ def suggest_mapping(
     router_models: Sequence[Mapping[str, object]], groups: Mapping[str, Sequence[str]]
 ) -> Mapping[str, Mapping[str, str]]:
     """Map each router model id to {label: model group}, where the group is the only one whose
-    deployments serve one of the label's provider models. Raises ValidationError on a malformed router model."""
+    deployments serve one of the label's provider models. A malformed router model, label or provider
+    entry gets no suggestion."""
     served: Final = MappingProxyType(
         {group: frozenset(filter(None, map(_provider_model, models))) for group, models in groups.items()}
     )
+    parsed: Final = (_parsed_or_none(_EMISSARY_ROUTER_MODEL, entry) for entry in router_models)
     return MappingProxyType(
         {
-            router_model.id: _label_suggestions(router_model.models, served)
-            for router_model in _EMISSARY_ROUTER_MODELS.validate_python(router_models)
+            router_model.id: _label_suggestions(_emissary_labels(router_model.models), served)
+            for router_model in parsed
+            if router_model is not None
         }
     )
 
@@ -2429,10 +2451,8 @@ async def emissary_router_models(
         raise HTTPException(status_code=400, detail="An Emissary API key is required")
     await _validate_emissary_api_base(connection.api_base)
     payload: Final = await _fetch_emissary_router_models(http_client, connection)
-    try:
-        suggested: Final = suggest_mapping(payload.router_models, _suggestible_groups(llm_router))
-    except ValidationError:
-        raise HTTPException(status_code=502, detail=_EMISSARY_UNAVAILABLE) from None
     return EmissaryRouterModelsResponse(
-        default=payload.default, router_models=payload.router_models, suggested_mapping=suggested
+        default=payload.default,
+        router_models=payload.router_models,
+        suggested_mapping=suggest_mapping(payload.router_models, _suggestible_groups(llm_router)),
     )

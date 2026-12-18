@@ -4630,6 +4630,18 @@ class TestEmissaryRouterModels:
         assert response.status_code == 200, response.text
         assert response.json()["suggested_mapping"] == {EMISSARY_ROUTER_MODEL: {"claude-opus-5.5": "claude-opus"}}
 
+    def test_malformed_label_gets_no_suggestion_and_is_passed_through(self, app: FastAPI, client: TestClient) -> None:
+        payload: Final = _emissary_payload(OPUS_LABEL, {"name": "claude-sonnet-5.5", "providers": None})
+        _serve_emissary(app, _replying(payload))
+
+        response: Final = client.post(EMISSARY_PATH, json=EMISSARY_CONNECTION)
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            **payload,
+            "suggested_mapping": {EMISSARY_ROUTER_MODEL: {"claude-opus-5.5": "claude-opus"}},
+        }
+
     def test_redirect_is_not_followed(self, app: FastAPI, client: TestClient) -> None:
         def upstream(request: httpx.Request) -> httpx.Response:
             if str(request.url) != EMISSARY_ROUTER_MODELS_URL:
@@ -4656,10 +4668,10 @@ class TestEmissaryRouterModels:
             lambda request: httpx.Response(500, json={"error": "internal"}),
             lambda request: httpx.Response(200, content=b"<html>not json</html>"),
             lambda request: httpx.Response(200, json={"default": None, "router_models": "none"}),
-            lambda request: httpx.Response(200, json={"router_models": [{"models": []}]}),
+            lambda request: httpx.Response(200, json={"router_models": [EMISSARY_ROUTER_MODEL]}),
             _connection_error,
         ),
-        ids=("server-error", "invalid-json", "router-models-not-a-list", "router-model-without-id", "connect-error"),
+        ids=("server-error", "invalid-json", "router-models-not-a-list", "router-model-not-an-object", "connect-error"),
     )
     def test_emissary_failure_is_unavailable(
         self, app: FastAPI, client: TestClient, upstream: Callable[[httpx.Request], httpx.Response]
@@ -4669,3 +4681,62 @@ class TestEmissaryRouterModels:
         response: Final = client.post(EMISSARY_PATH, json=EMISSARY_CONNECTION)
 
         assert (response.status_code, response.json()) == (502, EMISSARY_UNAVAILABLE)
+
+
+SUGGESTION_GROUPS: Final = {
+    "claude-opus": ("anthropic/claude-opus-4-5",),
+    "claude-sonnet": ("anthropic/claude-sonnet-4-5",),
+}
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    (
+        {"name": "claude-sonnet-5.5", "providers": None},
+        {"name": "claude-sonnet-5.5", "providers": {"bedrock": None}},
+        {"name": "claude-sonnet-5.5", "providers": ["anthropic", "claude-sonnet-4-5"]},
+        {"name": "claude-sonnet-5.5", "providers": {"anthropic": 45}},
+        "claude-sonnet-5.5",
+        {"providers": {"anthropic": "claude-sonnet-4-5"}},
+        {"name": 55, "providers": {"anthropic": "claude-sonnet-4-5"}},
+    ),
+    ids=(
+        "providers-null",
+        "provider-model-null",
+        "providers-a-list",
+        "provider-model-not-a-string",
+        "label-not-an-object",
+        "label-without-name",
+        "name-not-a-string",
+    ),
+)
+def test_emissary_suggest_mapping_skips_a_malformed_label(malformed: object) -> None:
+    router_models: Final = ({"id": EMISSARY_ROUTER_MODEL, "models": [OPUS_LABEL, malformed]},)
+
+    assert auto_router_endpoints.suggest_mapping(router_models, SUGGESTION_GROUPS) == {
+        EMISSARY_ROUTER_MODEL: {"claude-opus-5.5": "claude-opus"}
+    }
+
+
+def test_emissary_suggest_mapping_matches_the_well_formed_providers_of_a_label() -> None:
+    label: Final = {"name": "claude-opus-5.5", "providers": {"bedrock": None, "anthropic": "claude-opus-4-5"}}
+
+    assert auto_router_endpoints.suggest_mapping(({"id": "router-1", "models": [label]},), SUGGESTION_GROUPS) == {
+        "router-1": {"claude-opus-5.5": "claude-opus"}
+    }
+
+
+@pytest.mark.parametrize("models", (None, "claude-opus-5.5", {"claude-opus-5.5": OPUS_LABEL}))
+def test_emissary_suggest_mapping_gives_no_suggestions_for_a_router_model_without_a_label_list(models: object) -> None:
+    router_models: Final = ({"id": "router-1", "models": [OPUS_LABEL]}, {"id": "router-2", "models": models})
+
+    assert auto_router_endpoints.suggest_mapping(router_models, SUGGESTION_GROUPS) == {
+        "router-1": {"claude-opus-5.5": "claude-opus"},
+        "router-2": {},
+    }
+
+
+def test_emissary_suggest_mapping_skips_a_router_model_without_a_string_id() -> None:
+    router_models: Final = ({"models": [OPUS_LABEL]}, {"id": 4, "models": [OPUS_LABEL]})
+
+    assert auto_router_endpoints.suggest_mapping(router_models, SUGGESTION_GROUPS) == {}
